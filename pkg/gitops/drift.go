@@ -247,26 +247,41 @@ func compareObjects(path string, expected, actual map[string]interface{}) []stri
 			continue
 		}
 
-		// Handle nested maps
-		if expectedMap, ok := expectedVal.(map[string]interface{}); ok {
-			if actualMap, ok := actualVal.(map[string]interface{}); ok {
-				nested := compareObjects(newPath, expectedMap, actualMap)
-				differences = append(differences, nested...)
-			} else {
-				differences = append(differences, fmt.Sprintf("%s: type mismatch", newPath))
-			}
-			continue
-		}
-
-		// Compare values
-		if !reflect.DeepEqual(expectedVal, actualVal) {
-			expectedJSON, _ := json.Marshal(expectedVal)
-			actualJSON, _ := json.Marshal(actualVal)
-			differences = append(differences, fmt.Sprintf("%s: %s (expected: %s)", newPath, string(actualJSON), string(expectedJSON)))
-		}
+		differences = append(differences, compareValues(newPath, expectedVal, actualVal)...)
 	}
 
 	return differences
+}
+
+// compareValues compares one expected value with its cluster counterpart.
+// Only fields present in expected are checked, including inside list items,
+// because the API server adds defaults (such as imagePullPolicy) to them.
+func compareValues(path string, expected, actual interface{}) []string {
+	switch expectedVal := expected.(type) {
+	case map[string]interface{}:
+		actualMap, ok := actual.(map[string]interface{})
+		if !ok {
+			return []string{fmt.Sprintf("%s: type mismatch", path)}
+		}
+		return compareObjects(path, expectedVal, actualMap)
+
+	case []interface{}:
+		// Lists of different lengths are reported whole, below.
+		if actualList, ok := actual.([]interface{}); ok && len(actualList) == len(expectedVal) {
+			var differences []string
+			for i := range expectedVal {
+				differences = append(differences, compareValues(fmt.Sprintf("%s[%d]", path, i), expectedVal[i], actualList[i])...)
+			}
+			return differences
+		}
+	}
+
+	if reflect.DeepEqual(expected, actual) {
+		return nil
+	}
+	expectedJSON, _ := json.Marshal(expected)
+	actualJSON, _ := json.Marshal(actual)
+	return []string{fmt.Sprintf("%s: %s (expected: %s)", path, string(actualJSON), string(expectedJSON))}
 }
 
 // IsManifestClusterScoped resolves manifest scope via the RESTMapper when available.
